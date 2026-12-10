@@ -7,8 +7,8 @@ import wave
 
 import numpy as np
 
-from drumkit import drum_voice
-from synth import RATE, synth_voice
+from instruments import valid_id, voice
+from synth import RATE
 
 TRACKS = ("Kick", "Snare", "Hi-hat", "Perc", "Bass", "Chord", "Lead", "Air")
 STEPS = 16
@@ -41,6 +41,8 @@ class Track:
     gain: float = 0.78
     muted: bool = False
     solo: bool = False
+    instrument: str = "auto"
+    pan: float = 0.0
 
 
 def empty_pattern():
@@ -89,7 +91,7 @@ class Project:
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
                                              dir=path.parent, delete=False) as f:
                 temp = Path(f.name)
-                json.dump({"version": 1, **asdict(self)}, f, indent=2, allow_nan=False)
+                json.dump({"version": 2, **asdict(self)}, f, indent=2, allow_nan=False)
                 f.write("\n")
             temp.replace(path)
         finally:
@@ -124,7 +126,7 @@ class Project:
                                   number(cell["velocity"], 0, 1, float),
                                   number(cell["variation"], 0, 4, int)) for cell in row] for row in raw]
             return p
-        if type(data["version"]) is not int or data["version"] != 1:
+        if type(data["version"]) is not int or data["version"] not in (1, 2):
             raise ValueError("Unsupported project version")
         song = data["song"]
         if not isinstance(song, str) or not 1 <= len(song) <= MAX_BARS or any(x not in BANKS for x in song):
@@ -139,8 +141,13 @@ class Project:
             banks[name] = [[Step(flag(cell["on"]), number(cell["note"], 0, 127, int),
                                  number(cell["velocity"], 0, 1, float),
                                  number(cell["tone"], 0, 4, int)) for cell in row] for row in rows]
-        mixer = [Track(number(t["gain"], 0, 1, float), flag(t["muted"]), flag(t["solo"]))
-                 for t in data["mixer"]]
+        mixer = []
+        for t in data["mixer"]:
+            instrument = t.get("instrument", "auto")
+            if not valid_id(instrument):
+                raise ValueError(f"Unknown instrument: {instrument!r}")
+            mixer.append(Track(number(t["gain"], 0, 1, float), flag(t["muted"]), flag(t["solo"]),
+                               instrument, number(t.get("pan", 0.0), -1, 1, float)))
         return cls(number(data["bpm"], 50, 220, int), number(data["swing"], 50, 75, int),
                    banks, mixer, song)
 
@@ -152,46 +159,84 @@ def grid_frames(bpm, swing, rate=RATE):
             for i in range(STEPS + 1)]
 
 
-def render(project, sequence, rate=RATE, kit=None):
+def pan_gains(pan):
+    angle = (pan + 1) * (np.pi / 4)
+    return np.array([np.cos(angle), np.sin(angle)], dtype=np.float32)
+
+
+def render(project, sequence, rate=RATE, kit=None, *, stereo=False, tail=False,
+           normalize=False, only=None, master=True):
+    """Mix a pattern or chain. Loop exports wrap tails; one-shots may keep them."""
     if not sequence or any(name not in BANKS for name in sequence):
         raise ValueError("Choose at least one pattern, using A–D")
     offsets = grid_frames(project.bpm, project.swing, rate)
     bar_size = offsets[-1]
-    total = bar_size * len(sequence)
-    audio = np.zeros(total, dtype=np.float32)
+    loop_len = bar_size * len(sequence)
+    # All kit samples are at most two seconds. The extra fade-out space is
+    # consistent across output stems, so they line up in an editor.
+    total = loop_len + (2 * rate if tail else 0)
+    audio = np.zeros((total, 2) if stereo else (total,), dtype=np.float32)
     solo = any(t.solo for t in project.mixer)
     voices = {}
+    pans = [pan_gains(t.pan) for t in project.mixer]
+
     for bar, name in enumerate(sequence):
         for row, settings in enumerate(project.mixer):
+            if only is not None and only != row:
+                continue
             if settings.muted or (solo and not settings.solo) or not settings.gain:
                 continue
             for col, cell in enumerate(project.banks[name][row]):
                 if not cell.on or not cell.velocity:
                     continue
                 start = bar * bar_size + offsets[col]
-                if row < 4:
-                    hit = kit.get((row, cell.tone)) if kit is not None else None
-                    if hit is None:
-                        hit = drum_voice(row, cell.tone, rate)
-                    hit = hit * (cell.velocity * settings.gain)
-                else:
-                    gate = offsets[col + 1] - offsets[col]
-                    key = (cell.note, gate, cell.velocity, cell.tone)
-                    if key not in voices:
-                        voices[key] = synth_voice(cell.note, gate / rate, cell.velocity, cell.tone, rate)
-                    hit = voices[key] * settings.gain
-                size = min(hit.size, total - start)
+                gate = offsets[col + 1] - offsets[col]
+                key = (settings.instrument, row, cell.note, gate, cell.tone)
+                if key not in voices:
+                    # Limit cache size for large, dense offline projects.
+                    if len(voices) >= 192:
+                        voices.clear()
+                    voices[key] = voice(settings, row, cell.note, cell.tone, gate, rate, kit)
+                hit = voices[key] * (cell.velocity * settings.gain)
+                if stereo:
+                    hit = hit[:, None] * pans[row]
+                size = min(len(hit), total - start)
                 audio[start:start + size] += hit[:size]
-                if size < hit.size:
-                    tail = hit[size:size + total]
-                    audio[:tail.size] += tail
-    # A fixed master soft clip preserves mixer dynamics rather than normalizing away velocity.
-    return (np.tanh(audio * 1.1) * 0.94).astype(np.float32)
+                if not tail:
+                    cursor = size
+                    while cursor < len(hit):
+                        chunk = hit[cursor:cursor + total]
+                        audio[:len(chunk)] += chunk
+                        cursor += len(chunk)
+    if master:
+        audio *= 1.1
+        np.tanh(audio, out=audio)
+        audio *= .94
+    if normalize:
+        peak = max(float(np.max(audio)), -float(np.min(audio)))
+        if peak > 1e-8:
+            audio *= (10 ** (-1 / 20)) / peak
+    return audio
 
 
-def export_wav(path, samples, rate=RATE):
+def export_wav(path, samples, rate=RATE, bits=16):
+    if bits not in (16, 24):
+        raise ValueError("Use 16- or 24-bit integer PCM")
+    if samples.ndim not in (1, 2) or (samples.ndim == 2 and samples.shape[1] != 2):
+        raise ValueError("Only mono and stereo are supported")
     with wave.open(str(path), "wb") as wav:
-        wav.setnchannels(1)
-        wav.setsampwidth(2)
+        wav.setnchannels(1 if samples.ndim == 1 else 2)
+        wav.setsampwidth(bits // 8)
         wav.setframerate(rate)
-        wav.writeframes(np.rint(np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes())
+        scale = (1 << (bits - 1)) - 1
+        for i in range(0, len(samples), rate * 2):
+            block = np.rint(np.clip(samples[i:i + rate * 2], -1, 1) * scale)
+            if bits == 16:
+                raw = block.astype("<i2").tobytes()
+            else:
+                words = block.astype(np.int32).ravel()
+                data = np.empty((words.size, 3), dtype=np.uint8)
+                for byte in range(3):
+                    data[:, byte] = (words >> (8 * byte)) & 255
+                raw = data.tobytes()
+            wav.writeframesraw(raw)

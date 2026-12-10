@@ -104,6 +104,7 @@ class StudioTests(unittest.TestCase):
             out = root / "loop.wav"
             run = subprocess.run([sys.executable, str(ROOT / "tui.py"), "--project", str(root / "starter.json"),
                                   "--kit", str(root / "kit.json"), "--bank", "B", "--repeat", "2",
+                                  "--mono", "--rate", "44100", "--bits", "16",
                                   "--export", str(out)], check=True, capture_output=True, text=True)
             self.assertIn("2 bars", run.stdout)
             with wave.open(str(out), "rb") as f:

@@ -34,7 +34,7 @@ A kit is a folder with a JSON manifest and WAV files. It never runs code. Start 
 
 - The keys are `kick`, `snare`, `hat`, and `perc`. Include up to five variants per track. In the editor, **B** chooses variant 1–5 in the order listed.
 - WAV files must be mono, 16-bit PCM, 44.1 kHz, and no longer than two seconds. Paths are relative to and must stay inside the kit folder.
-- Missing tracks or variants use the built-in sounds. Pass `--kit` when you open or export a project that uses the pack; the project file does not bundle external audio.
+- Missing tracks or variants use the built-in sounds. Available kit tracks also appear in the **I** sound browser and can be assigned to any track. Pass `--kit` when you open or export a project that uses the pack; the project file does not bundle external audio.
 - Use sounds you created or have permission to redistribute. Keep a credit/license file with shared sample packs.
 
 ## Generate a loop in Python
@@ -50,9 +50,11 @@ project.bpm = 118
 project.banks["A"][0][12].on = True
 project.banks["A"][0][12].velocity = 0.68
 project.song = "AABC"
+project.mixer[4].instrument = "bass.fm"
+project.mixer[4].pan = -0.2
 _, palette = load_kit("afterhours/kit.json")
 project.save("my-loop.json")
-export_wav("my-loop.wav", render(project, project.song, kit=palette))
+export_wav("my-loop.wav", render(project, project.song, 48000, palette, stereo=True), 48000, 24)
 ```
 
 Want to avoid modifying the example? Start with `Project(song="A")` for silent banks. Use `Project.load(...)` to open a saved project. Only the manifest and project formats are versioned for now; treat the Python interfaces as early-stage.
@@ -62,7 +64,8 @@ Want to avoid modifying the example? Start with `Project(song="A")` for silent b
 | Add… | Start here |
 | --- | --- |
 | A new built-in drum or variant | `drumkit.py`: `drum_voice` returns a mono float array |
-| A synth timbre or envelope | `synth.py`: `synth_voice` |
+| A new preset or synth timbre | `instruments.py`: add a stable ID to `INSTRUMENTS` and implement its voice in `generated_drum` or `tonal` |
+| Keyboard mapping or loop quantization | `performance.py`: `key_note`, `nearest_slot`, `overdub` |
 | Timing, mixer, or song features | `sequencer.py`: `grid_frames`, `Project`, and `render` |
 | A key binding or screen | `tui.py`: update both `Studio.input` and the field guide |
 | Another audio backend | `audio.py`: keep offline rendering independent of playback |
