@@ -1,5 +1,7 @@
 # PsyferBeat
 
+A project by [Christina Grey](https://github.com/psyferdev).
+
 A lavender-and-mint beat workstation for your terminal. Swap instruments on any of eight tracks, play and record a loop from the computer keyboard, arrange four pattern banks into a song, or export stereo WAVs and individual tracks for your DAW.
 
 ![PsyferBeat terminal showing its step grid and tracks](docs/terminal.png)
@@ -9,7 +11,7 @@ A lavender-and-mint beat workstation for your terminal. Swap instruments on any 
 Use Python 3.10 or newer on macOS or Linux in a UTF-8 terminal, at least 62 columns × 21 rows.
 
 ```bash
-git clone --branch psyferbeat-studio https://github.com/psyferdev/PsyferBeat.git
+git clone https://github.com/psyferdev/PsyferBeat.git
 cd PsyferBeat
 python3 -m venv .venv
 source .venv/bin/activate
